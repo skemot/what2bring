@@ -1573,10 +1573,10 @@ tr:hover td { background: var(--cream); }
     </div>
     <div class="toggle-row">
       <div>
-        <div class="toggle-label">Email reminders to guests</div>
+        <div class="toggle-label">Email reminders to guests <span id="reminder-plan-lock" style="display:none;font-size:11px;font-weight:600;padding:2px 8px;border-radius:20px;background:var(--warm);color:var(--ink-soft);margin-left:4px;">🔒 Starter</span></div>
         <div class="toggle-desc">Guests who provide their email get a reminder before the event</div>
       </div>
-      <div class="toggle on" id="reminder-enabled-toggle" onclick="this.classList.toggle('on');updateReminderSummary()"></div>
+      <div class="toggle on" id="reminder-enabled-toggle" onclick="toggleReminders()"></div>
     </div>
     <div class="toggle-row" id="reminder-timing-row" style="display:block;">
       <div class="toggle-label" style="margin-bottom:8px">Reminder timing</div>
@@ -1897,6 +1897,7 @@ db.auth.onAuthStateChange(async (event, session) => {
   } else {
     currentPlan = null
   }
+  applyReminderPlanGate()
 })
 
 function updateNavForAuth() {
@@ -2593,6 +2594,10 @@ function renderEventDetail(event) {
 }
 
 async function sendRemindersNow(eventId, btn) {
+  if (!planHasReminders()) {
+    showUpgradePrompt('Email reminders to guests are included in the Starter plan.')
+    return
+  }
   const orig = btn.textContent
   btn.disabled = true
   btn.textContent = '⏳ Sending...'
@@ -2602,6 +2607,11 @@ async function sendRemindersNow(eventId, btn) {
       headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}
     })
     const data = await res.json()
+    if (res.status === 402) {
+      btn.textContent = orig; btn.disabled = false
+      showUpgradePrompt(data.error || 'Email reminders to guests are included in the Starter plan.')
+      return
+    }
     if (!res.ok) throw new Error(data.error || 'Unknown error')
     btn.textContent = `✓ ${data.emailsSent} sent`
     setTimeout(() => { btn.textContent = orig; btn.disabled = false }, 4000)
@@ -3275,6 +3285,7 @@ function saveItemField(input, type) {
 
     // Reminder day/time/timezone pickers
     initReminderControls()
+    applyReminderPlanGate()
   });
 
   function editCategoryField(el) {
@@ -3724,6 +3735,33 @@ async function sendMassEmail() {
 // =============================================
 var REMINDER_FIELDS = ['timezone', 'reminder_enabled', 'reminder_days_before', 'reminder_time']
 var defaultEventTimezone = null
+var reminderEnabledValue = true // the event's own setting, kept even while the plan hides it
+
+// Email reminders are a paid (Starter) feature. Unknown plan = free, same as colour themes.
+function planHasReminders() {
+  return !!currentPlan && currentPlan !== 'free'
+}
+
+function toggleReminders() {
+  if (!planHasReminders()) {
+    showUpgradePrompt('Email reminders to guests are included in the Starter plan.')
+    return
+  }
+  reminderEnabledValue = !reminderEnabledValue
+  updateReminderSummary()
+}
+
+// Shows the reminder controls as locked for free accounts
+function applyReminderPlanGate() {
+  const locked = !planHasReminders()
+  const lock = document.getElementById('reminder-plan-lock')
+  if (lock) lock.style.display = locked ? 'inline-block' : 'none'
+  ;['reminder-days-input', 'reminder-time-input', 'event-timezone-input'].forEach(id => {
+    const el = document.getElementById(id)
+    if (el) el.disabled = locked
+  })
+  updateReminderSummary()
+}
 
 function detectTimezone() {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } catch { return 'UTC' }
@@ -3778,7 +3816,7 @@ function setReminderFields(event) {
   const tz = isValidTz(event?.timezone) ? event.timezone : (defaultEventTimezone || detectTimezone())
   ensureTzOption(tzSel, tz)
   tzSel.value = tz
-  document.getElementById('reminder-enabled-toggle').classList.toggle('on', event?.reminder_enabled !== false)
+  reminderEnabledValue = event?.reminder_enabled !== false
   const daysSel = document.getElementById('reminder-days-input')
   const days = Number.isInteger(event?.reminder_days_before) ? String(event.reminder_days_before) : '2'
   if (![...daysSel.options].some(o => o.value === days)) daysSel.add(new Option(`${days} days before`, days))
@@ -3792,20 +3830,28 @@ function resetReminderFields() { setReminderFields(null) }
 function getReminderFields() {
   const tzSel = document.getElementById('event-timezone-input')
   if (!tzSel) return {}
-  return {
+  const fields = {
     timezone: tzSel.value || null,
-    reminder_enabled: document.getElementById('reminder-enabled-toggle').classList.contains('on'),
+    reminder_enabled: reminderEnabledValue,
     reminder_days_before: parseInt(document.getElementById('reminder-days-input').value) || 0,
     reminder_time: document.getElementById('reminder-time-input').value || '09:00'
   }
+  // Free accounts can't change reminders; leave the saved setting as it is (the server
+  // won't send for free accounts anyway, and it starts working if they upgrade).
+  if (!planHasReminders()) delete fields.reminder_enabled
+  return fields
 }
 
 function updateReminderSummary() {
   const el = document.getElementById('reminder-summary')
   if (!el) return
   const f = getReminderFields()
-  document.getElementById('reminder-timing-row').style.opacity = f.reminder_enabled ? '1' : '0.5'
-  if (!f.reminder_enabled) { el.textContent = 'Guests won\'t get an automatic reminder for this event.'; return }
+  const allowed = planHasReminders()
+  const on = allowed && reminderEnabledValue
+  document.getElementById('reminder-enabled-toggle').classList.toggle('on', on)
+  document.getElementById('reminder-timing-row').style.opacity = on ? '1' : '0.5'
+  if (!allowed) { el.innerHTML = 'Email reminders are a Starter plan feature. <a onclick="showUpgradePrompt(\'Email reminders to guests are included in the Starter plan.\')" style="cursor:pointer;text-decoration:underline;color:var(--green);">Upgrade to turn them on</a>'; return }
+  if (!on) { el.textContent = 'Guests won\'t get an automatic reminder for this event.'; return }
   const when = f.reminder_days_before === 0 ? 'on the day of the event'
     : f.reminder_days_before === 1 ? 'the day before' : `${f.reminder_days_before} days before`
   el.textContent = `Guests get their reminder ${when} at ${formatTime12(f.reminder_time)} ${(f.timezone || '').replace(/_/g, ' ')} time.`

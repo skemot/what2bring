@@ -2,6 +2,7 @@ import {
   DEFAULT_TIMEZONE,
   shouldSendReminder,
   reminderSettings,
+  planHasReminders,
   escapeHtml,
   formatEventDate,
   formatEventTime,
@@ -72,12 +73,23 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, eventsChecked: 0, emailsSent: 0 })
     }
 
-    // Batch-fetch organiser timezones (fallback when an event has no timezone of its own).
+    // Batch-fetch organiser plans and timezones (timezone is the fallback when an
+    // event has no timezone of its own).
     const organiserIds = [...new Set(events.map(e => e.organiser_id).filter(Boolean))]
     let tzByUser = {}
+    let planByUser = {}
     if (organiserIds.length) {
-      const { data: profiles } = await db.from('profiles').select('id, timezone').in('id', organiserIds)
+      const { data: profiles, error: profErr } = await db.from('profiles').select('id, timezone, plan').in('id', organiserIds)
+      if (profErr) {
+        console.error('Error fetching profiles:', profErr)
+        return res.status(500).json({ error: profErr.message })
+      }
       tzByUser = Object.fromEntries((profiles || []).map(p => [p.id, p.timezone]))
+      planByUser = Object.fromEntries((profiles || []).map(p => [p.id, p.plan]))
+    }
+
+    if (manualEventId && !planHasReminders(planByUser[events[0].organiser_id])) {
+      return res.status(402).json({ error: 'Email reminders to guests are included in the Starter plan.' })
     }
 
     let emailsSent = 0
@@ -85,6 +97,8 @@ export default async function handler(req, res) {
     const supportsSentMarker = events.length > 0 && 'reminder_sent_for' in events[0]
 
     for (const event of events) {
+      // Free plan: no reminders. Not claimed either, so they start working if the organiser upgrades.
+      if (!planHasReminders(planByUser[event.organiser_id])) continue
       const profileTz = tzByUser[event.organiser_id] || null
       let settings
 

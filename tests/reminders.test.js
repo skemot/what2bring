@@ -75,3 +75,12 @@ test('does not resend, respects disabled, catch-up window and event start', () =
 test('formats event date without timezone drift', () => {
   assert.equal(formatEventDate('2026-12-10'), 'Thursday 10 December 2026')
 })
+
+test('only paid plans get reminders', async () => {
+  const { planHasReminders } = await import('../api/_lib/reminders.js')
+  assert.equal(planHasReminders('free'), false)
+  assert.equal(planHasReminders(null), false)
+  assert.equal(planHasReminders(undefined), false)
+  assert.equal(planHasReminders('starter'), true)
+  assert.equal(planHasReminders('pro'), true)
+})

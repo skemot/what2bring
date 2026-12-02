@@ -7,6 +7,11 @@ export const DEFAULT_DAYS_BEFORE = 2
 // How late a reminder may still go out if a scheduled run was missed (e.g. cron outage).
 export const CATCH_UP_HOURS = 36
 
+// Email reminders are a paid feature: Free accounts (or no plan) don't get them.
+export function planHasReminders(plan) {
+  return !!plan && plan !== 'free'
+}
+
 export function isValidTimezone(tz) {
   if (!tz || typeof tz !== 'string') return false
   try {
