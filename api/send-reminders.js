@@ -10,8 +10,8 @@ import {
 } from './_lib/reminders.js'
 
 // Two ways in:
-//  - Scheduled run (no eventId): sends every reminder that is due now in its event's own
-//    timezone. Safe to call as often as you like (every 15 min / hourly / daily): each
+//  - Scheduled run (no eventId): sends every reminder that is due now in its organiser's
+//    account timezone. Safe to call as often as you like (every 15 min / hourly / daily): each
 //    reminder is claimed in the database before sending, so it goes out once.
 //  - Manual "Send reminder" button (?eventId=...): the organiser's Supabase session token
 //    must be sent as a Bearer token, and they must own the event.
@@ -73,8 +73,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, eventsChecked: 0, emailsSent: 0 })
     }
 
-    // Batch-fetch organiser plans and timezones (timezone is the fallback when an
-    // event has no timezone of its own).
+    // Batch-fetch organiser plans and account timezones.
     const organiserIds = [...new Set(events.map(e => e.organiser_id).filter(Boolean))]
     let tzByUser = {}
     let planByUser = {}

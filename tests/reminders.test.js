@@ -33,19 +33,19 @@ test('shiftDate crosses month and year boundaries', () => {
 })
 
 test('10am reminder for a user 5 hours behind UTC fires at their 10am, not Sydney 10am', () => {
-  const event = { event_date: '2026-12-10', event_time: '18:00', timezone: 'America/New_York', reminder_time: '10:00', reminder_days_before: 2 }
-  // 10:00 EST on 2026-12-08 = 15:00 UTC
-  assert.equal(shouldSendReminder(event, null, new Date('2026-12-08T14:59:00Z')).send, false)
-  const at = shouldSendReminder(event, null, new Date('2026-12-08T15:00:00Z'))
+  const event = { event_date: '2026-12-10', event_time: '18:00', reminder_time: '10:00', reminder_days_before: 2 }
+  // Organiser's account timezone is New York. 10:00 EST on 2026-12-08 = 15:00 UTC
+  assert.equal(shouldSendReminder(event, 'America/New_York', new Date('2026-12-08T14:59:00Z')).send, false)
+  const at = shouldSendReminder(event, 'America/New_York', new Date('2026-12-08T15:00:00Z'))
   assert.equal(at.send, true)
   assert.equal(iso(at.dueAt), '2026-12-08T15:00:00.000Z')
 })
 
-test('falls back to organiser profile timezone, then the old default', () => {
+test('uses the organiser account timezone, else the old default', () => {
   const event = { event_date: '2026-12-10', reminder_time: '10:00', reminder_days_before: 1 }
   assert.equal(reminderSettings(event, 'Europe/London').timezone, 'Europe/London')
   assert.equal(reminderSettings(event, null).timezone, 'Australia/Melbourne')
-  assert.equal(reminderSettings({ ...event, timezone: 'Not/AZone' }, 'Bad').timezone, 'Australia/Melbourne')
+  assert.equal(reminderSettings(event, 'Not/AZone').timezone, 'Australia/Melbourne')
 })
 
 test('old events without reminder columns keep the old behaviour (9am, 2 days before)', () => {
@@ -57,19 +57,19 @@ test('old events without reminder columns keep the old behaviour (9am, 2 days be
 })
 
 test('does not resend, respects disabled, catch-up window and event start', () => {
-  const base = { event_date: '2026-12-10', event_time: '12:00', timezone: 'UTC', reminder_time: '09:00', reminder_days_before: 2 }
+  const base = { event_date: '2026-12-10', event_time: '12:00', reminder_time: '09:00', reminder_days_before: 2 }
   const due = new Date('2026-12-08T09:00:00Z')
-  assert.equal(shouldSendReminder({ ...base, reminder_sent_for: '2026-12-08T09:00:00+00:00' }, null, due).reason, 'already-sent')
+  assert.equal(shouldSendReminder({ ...base, reminder_sent_for: '2026-12-08T09:00:00+00:00' }, 'UTC', due).reason, 'already-sent')
   // Rescheduled after sending: eligible again
-  assert.equal(shouldSendReminder({ ...base, reminder_sent_for: '2026-12-07T09:00:00+00:00' }, null, due).send, true)
-  assert.equal(shouldSendReminder({ ...base, reminder_enabled: false }, null, due).reason, 'disabled')
-  assert.equal(shouldSendReminder(base, null, new Date('2026-12-09T22:00:00Z')).reason, 'too-late')
+  assert.equal(shouldSendReminder({ ...base, reminder_sent_for: '2026-12-07T09:00:00+00:00' }, 'UTC', due).send, true)
+  assert.equal(shouldSendReminder({ ...base, reminder_enabled: false }, 'UTC', due).reason, 'disabled')
+  assert.equal(shouldSendReminder(base, 'UTC', new Date('2026-12-09T22:00:00Z')).reason, 'too-late')
   // same-day reminder after event start
   const sameDay = { ...base, reminder_days_before: 0, reminder_time: '13:00' }
-  assert.equal(shouldSendReminder(sameDay, null, new Date('2026-12-10T13:00:00Z')).reason, 'event-started')
+  assert.equal(shouldSendReminder(sameDay, 'UTC', new Date('2026-12-10T13:00:00Z')).reason, 'event-started')
   // no start time: event counts as running until end of day
   const noTime = { ...sameDay, event_time: null }
-  assert.equal(shouldSendReminder(noTime, null, new Date('2026-12-10T13:00:00Z')).send, true)
+  assert.equal(shouldSendReminder(noTime, 'UTC', new Date('2026-12-10T13:00:00Z')).send, true)
 })
 
 test('formats event date without timezone drift', () => {

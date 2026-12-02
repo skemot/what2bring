@@ -2,8 +2,8 @@
 -- Additive only: adds nullable/defaulted columns, never drops, renames or rewrites data.
 -- Safe to run more than once. Existing events get the old behaviour (reminder on,
 -- 9am, 2 days before) in the organiser's saved timezone.
+-- Reminder times use the organiser's account timezone (profiles.timezone), set in Settings.
 
-alter table public.events add column if not exists timezone text;
 alter table public.events add column if not exists reminder_enabled boolean not null default true;
 alter table public.events add column if not exists reminder_days_before smallint not null default 2;
 alter table public.events add column if not exists reminder_time time not null default '09:00';
@@ -20,7 +20,7 @@ begin
   end if;
 end $$;
 
--- Organiser default timezone (already used by the Settings screen; no-op if present).
+-- Organiser account timezone (already used by the Settings screen; no-op if present).
 alter table public.profiles add column if not exists timezone text;
 
 -- Helps the scheduled reminder query.

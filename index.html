@@ -1196,7 +1196,7 @@ tr:hover td { background: var(--cream); }
           <option value="UTC">UTC — Universal Time</option>
         </optgroup>
       </select>
-      <div style="font-size:11px;color:#5A5A7A;margin-top:5px;">Used as the default timezone for new events. You pick the reminder day and time for each event, and it goes out at that time in the event&#39;s timezone.</div>
+      <div style="font-size:11px;color:#5A5A7A;margin-top:5px;">Reminders for all your events go out in this timezone. You pick the reminder day and time on each event.</div>
     </div>
     <div id="settings-status" style="font-size:13px;color:#2D6A4F;margin-bottom:10px;display:none;"></div>
     <div style="display:flex;gap:10px;justify-content:flex-end;">
@@ -1592,10 +1592,6 @@ tr:hover td { background: var(--cream); }
         </select>
         <span>at</span>
         <select id="reminder-time-input" onchange="updateReminderSummary()" style="padding:8px 10px;border:1.5px solid var(--border);border-radius:10px;font-family:'DM Sans',sans-serif;font-size:13px;background:var(--cream);color:var(--ink);"></select>
-      </div>
-      <div style="margin-top:10px;">
-        <label style="font-size:12px;font-weight:600;color:var(--ink-soft);display:block;margin-bottom:5px;">Event timezone</label>
-        <select id="event-timezone-input" onchange="updateReminderSummary()" style="width:100%;padding:8px 10px;border:1.5px solid var(--border);border-radius:10px;font-family:'DM Sans',sans-serif;font-size:13px;background:var(--cream);color:var(--ink);"></select>
       </div>
       <div id="reminder-summary" style="font-size:12px;color:var(--ink-soft);margin-top:8px;"></div>
     </div>
@@ -3283,7 +3279,7 @@ function saveItemField(input, type) {
     // Populate colour swatches for the create form
     populateColorSwatches('color-swatches-create', '#2D6A4F')
 
-    // Reminder day/time/timezone pickers
+    // Reminder day/time pickers
     initReminderControls()
     applyReminderPlanGate()
   });
@@ -3731,10 +3727,10 @@ async function sendMassEmail() {
 }
 
 // =============================================
-// REMINDER SETTINGS (per event, in the event's own timezone)
+// REMINDER SETTINGS (day/time per event, in the organiser's account timezone)
 // =============================================
-var REMINDER_FIELDS = ['timezone', 'reminder_enabled', 'reminder_days_before', 'reminder_time']
-var defaultEventTimezone = null
+var REMINDER_FIELDS = ['reminder_enabled', 'reminder_days_before', 'reminder_time']
+var accountTimezone = null // set in Settings; reminders for all of an organiser's events use it
 var reminderEnabledValue = true // the event's own setting, kept even while the plan hides it
 
 // Email reminders are a paid (Starter) feature. Unknown plan = free, same as colour themes.
@@ -3756,7 +3752,7 @@ function applyReminderPlanGate() {
   const locked = !planHasReminders()
   const lock = document.getElementById('reminder-plan-lock')
   if (lock) lock.style.display = locked ? 'inline-block' : 'none'
-  ;['reminder-days-input', 'reminder-time-input', 'event-timezone-input'].forEach(id => {
+  ;['reminder-days-input', 'reminder-time-input'].forEach(id => {
     const el = document.getElementById(id)
     if (el) el.disabled = locked
   })
@@ -3772,7 +3768,7 @@ function isValidTz(tz) {
   try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true } catch { return false }
 }
 
-// Makes sure a timezone (e.g. the browser's own) is selectable even if it isn't in the preset list
+// Makes sure a timezone (e.g. the browser's own) is selectable in Settings even if it isn't in the preset list
 function ensureTzOption(select, tz) {
   if (!select || !isValidTz(tz)) return
   if ([...select.options].some(o => o.value === tz)) return
@@ -3789,16 +3785,13 @@ function formatTime12(t) {
 
 function initReminderControls() {
   const timeSel = document.getElementById('reminder-time-input')
-  const tzSel = document.getElementById('event-timezone-input')
-  const settingsTz = document.getElementById('settings-timezone')
-  if (!timeSel || !tzSel) return
+  if (!timeSel) return
   if (!timeSel.options.length) {
     for (let mins = 6 * 60; mins <= 21 * 60; mins += 30) {
       const t = `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
       timeSel.add(new Option(formatTime12(t), t, false, t === '09:00'))
     }
   }
-  if (!tzSel.options.length && settingsTz) tzSel.innerHTML = settingsTz.innerHTML
   resetReminderFields()
 }
 
@@ -3811,11 +3804,7 @@ function setReminderTime(t) {
 }
 
 function setReminderFields(event) {
-  const tzSel = document.getElementById('event-timezone-input')
-  if (!tzSel) return
-  const tz = isValidTz(event?.timezone) ? event.timezone : (defaultEventTimezone || detectTimezone())
-  ensureTzOption(tzSel, tz)
-  tzSel.value = tz
+  if (!document.getElementById('reminder-days-input')) return
   reminderEnabledValue = event?.reminder_enabled !== false
   const daysSel = document.getElementById('reminder-days-input')
   const days = Number.isInteger(event?.reminder_days_before) ? String(event.reminder_days_before) : '2'
@@ -3828,10 +3817,8 @@ function setReminderFields(event) {
 function resetReminderFields() { setReminderFields(null) }
 
 function getReminderFields() {
-  const tzSel = document.getElementById('event-timezone-input')
-  if (!tzSel) return {}
+  if (!document.getElementById('reminder-days-input')) return {}
   const fields = {
-    timezone: tzSel.value || null,
     reminder_enabled: reminderEnabledValue,
     reminder_days_before: parseInt(document.getElementById('reminder-days-input').value) || 0,
     reminder_time: document.getElementById('reminder-time-input').value || '09:00'
@@ -3854,7 +3841,8 @@ function updateReminderSummary() {
   if (!on) { el.textContent = 'Guests won\'t get an automatic reminder for this event.'; return }
   const when = f.reminder_days_before === 0 ? 'on the day of the event'
     : f.reminder_days_before === 1 ? 'the day before' : `${f.reminder_days_before} days before`
-  el.textContent = `Guests get their reminder ${when} at ${formatTime12(f.reminder_time)} ${(f.timezone || '').replace(/_/g, ' ')} time.`
+  const tz = (accountTimezone || detectTimezone()).replace(/_/g, ' ')
+  el.innerHTML = `Guests get their reminder ${when} at ${formatTime12(f.reminder_time)}, ${tz} time. <a onclick="openSettings()" style="cursor:pointer;text-decoration:underline;color:var(--green);">Change timezone</a>`
 }
 
 // Saves event rows, and keeps working if the reminder columns haven't been added to the database yet
@@ -3877,12 +3865,12 @@ async function loadDefaultTimezone() {
     const { data, error } = await db.from('profiles').select('timezone').eq('id', currentUser.id).single()
     if (error) return
     if (isValidTz(data?.timezone)) {
-      defaultEventTimezone = data.timezone
+      accountTimezone = data.timezone
     } else {
-      defaultEventTimezone = detectTimezone()
-      await db.from('profiles').update({ timezone: defaultEventTimezone }).eq('id', currentUser.id)
+      accountTimezone = detectTimezone()
+      await db.from('profiles').update({ timezone: accountTimezone }).eq('id', currentUser.id)
     }
-    if (!window.editingEventId) setReminderFields(null)
+    updateReminderSummary()
   } catch (e) {
     console.warn('Could not load timezone', e)
   }
@@ -3918,7 +3906,7 @@ async function saveSettings() {
     status.style.color = '#C9474D'
   } else {
     status.textContent = '✓ Settings saved'
-    if (isValidTz(timezone)) defaultEventTimezone = timezone
+    if (isValidTz(timezone)) { accountTimezone = timezone; updateReminderSummary() }
     status.style.color = '#2D6A4F'
     setTimeout(() => closeSettings(), 1200)
   }

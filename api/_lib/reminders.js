@@ -73,8 +73,9 @@ function normaliseTime(t) {
 
 // Works out the reminder settings for an event, tolerating events created
 // before the reminder columns existed (they get the old behaviour: 9am, 2 days before).
+// The timezone is the organiser's account timezone (set once in Settings).
 export function reminderSettings(event, profileTimezone) {
-  const tz = [event.timezone, profileTimezone, DEFAULT_TIMEZONE].find(isValidTimezone)
+  const tz = isValidTimezone(profileTimezone) ? profileTimezone : DEFAULT_TIMEZONE
   const days = Number.isInteger(event.reminder_days_before) && event.reminder_days_before >= 0 && event.reminder_days_before <= 14
     ? event.reminder_days_before
     : DEFAULT_DAYS_BEFORE
