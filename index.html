@@ -1196,7 +1196,7 @@ tr:hover td { background: var(--cream); }
           <option value="UTC">UTC — Universal Time</option>
         </optgroup>
       </select>
-      <div style="font-size:11px;color:#5A5A7A;margin-top:5px;">Reminder emails go out at 9am in your local time, 2 days before the event.</div>
+      <div style="font-size:11px;color:#5A5A7A;margin-top:5px;">Reminders for all your events go out in this timezone. You pick the reminder day and time on each event.</div>
     </div>
     <div id="settings-status" style="font-size:13px;color:#2D6A4F;margin-bottom:10px;display:none;"></div>
     <div style="display:flex;gap:10px;justify-content:flex-end;">
@@ -1573,19 +1573,27 @@ tr:hover td { background: var(--cream); }
     </div>
     <div class="toggle-row">
       <div>
-        <div class="toggle-label">Email reminders to guests</div>
+        <div class="toggle-label">Email reminders to guests <span id="reminder-plan-lock" style="display:none;font-size:11px;font-weight:600;padding:2px 8px;border-radius:20px;background:var(--warm);color:var(--ink-soft);margin-left:4px;">🔒 Starter</span></div>
         <div class="toggle-desc">Guests who provide their email get a reminder before the event</div>
       </div>
-      <div class="toggle on" onclick="this.classList.toggle('on')"></div>
+      <div class="toggle on" id="reminder-enabled-toggle" onclick="toggleReminders()"></div>
     </div>
-    <div class="toggle-row">
-      <div>
-        <div class="toggle-label" style="margin-bottom:8px">Reminder timing</div>
-        <div style="display:flex;gap:14px">
-          <label style="display:flex;align-items:center;gap:5px;font-size:13px;cursor:pointer"><input type="checkbox" checked /> 24 hrs before</label>
-          <label style="display:flex;align-items:center;gap:5px;font-size:13px;cursor:pointer"><input type="checkbox" checked /> 48 hrs before</label>
-        </div>
+    <div class="toggle-row" id="reminder-timing-row" style="display:block;">
+      <div class="toggle-label" style="margin-bottom:8px">Reminder timing</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:13px;">
+        <span>Send</span>
+        <select id="reminder-days-input" onchange="updateReminderSummary()" style="padding:8px 10px;border:1.5px solid var(--border);border-radius:10px;font-family:'DM Sans',sans-serif;font-size:13px;background:var(--cream);color:var(--ink);">
+          <option value="0">on the day</option>
+          <option value="1">1 day before</option>
+          <option value="2" selected>2 days before</option>
+          <option value="3">3 days before</option>
+          <option value="5">5 days before</option>
+          <option value="7">1 week before</option>
+        </select>
+        <span>at</span>
+        <select id="reminder-time-input" onchange="updateReminderSummary()" style="padding:8px 10px;border:1.5px solid var(--border);border-radius:10px;font-family:'DM Sans',sans-serif;font-size:13px;background:var(--cream);color:var(--ink);"></select>
       </div>
+      <div id="reminder-summary" style="font-size:12px;color:var(--ink-soft);margin-top:8px;"></div>
     </div>
   </div>
 
@@ -1881,9 +1889,11 @@ db.auth.onAuthStateChange(async (event, session) => {
     currentPlan = profile?.plan || 'free'
     updatePlanBadge(profile)
     populateColorSwatches('color-swatches-create', document.getElementById('event-theme-color')?.value || '#2D6A4F')
+    loadDefaultTimezone()
   } else {
     currentPlan = null
   }
+  applyReminderPlanGate()
 })
 
 function updateNavForAuth() {
@@ -2580,12 +2590,24 @@ function renderEventDetail(event) {
 }
 
 async function sendRemindersNow(eventId, btn) {
+  if (!planHasReminders()) {
+    showUpgradePrompt('Email reminders to guests are included in the Starter plan.')
+    return
+  }
   const orig = btn.textContent
   btn.disabled = true
   btn.textContent = '⏳ Sending...'
   try {
-    const res = await fetch(`/api/send-reminders?eventId=${eventId}`)
+    const { data: { session } } = await db.auth.getSession()
+    const res = await fetch(`/api/send-reminders?eventId=${eventId}`, {
+      headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}
+    })
     const data = await res.json()
+    if (res.status === 402) {
+      btn.textContent = orig; btn.disabled = false
+      showUpgradePrompt(data.error || 'Email reminders to guests are included in the Starter plan.')
+      return
+    }
     if (!res.ok) throw new Error(data.error || 'Unknown error')
     btn.textContent = `✓ ${data.emailsSent} sent`
     setTimeout(() => { btn.textContent = orig; btn.disabled = false }, 4000)
@@ -2794,6 +2816,9 @@ async function useAsTemplate(event) {
   document.getElementById('event-theme-color').value = selectedHex
   populateColorSwatches('color-swatches-create', selectedHex)
 
+  // Copy reminder settings
+  setReminderFields(event)
+
   // Clear existing items and populate from template (no itemId = treated as new on save)
   const itemsList = document.getElementById('items-list')
   itemsList.innerHTML = ''
@@ -2923,6 +2948,9 @@ async function removeGuest(signupId, eventId) {
   setLogoPreview(event.logo_url || null)
   document.getElementById('logo-upload-status').textContent = ''
 
+  // Restore reminder settings
+  setReminderFields(event)
+
   // Clear and repopulate items list
   const itemsList = document.getElementById('items-list')
   itemsList.innerHTML = ''
@@ -2993,10 +3021,10 @@ async function saveEventChanges() {
   publishBtn.textContent = 'Saving...'
 
   // Update event details
-  const { error: eventError } = await db
-    .from('events')
-    .update({ name, event_date: date, event_time: time, location, organiser_email: organiserEmail, item_limit: itemLimit, instructions, theme_color, event_type, logo_url })
-    .eq('id', eventId)
+  const { error: eventError } = await saveEventRow(
+    { name, event_date: date, event_time: time, location, organiser_email: organiserEmail, item_limit: itemLimit, instructions, theme_color, event_type, logo_url, ...getReminderFields() },
+    payload => db.from('events').update(payload).eq('id', eventId)
+  )
 
   if (eventError) {
     alert('Error saving event: ' + eventError.message)
@@ -3036,6 +3064,7 @@ async function saveEventChanges() {
 
   // Reset back to normal create mode
   window.editingEventId = null
+  resetReminderFields()
   publishBtn.textContent = '🚀 Publish Event'
   publishBtn.onclick = publishEvent
   document.querySelector('#screen-organiser .page-title').textContent = 'Create an Event'
@@ -3249,6 +3278,10 @@ function saveItemField(input, type) {
 
     // Populate colour swatches for the create form
     populateColorSwatches('color-swatches-create', '#2D6A4F')
+
+    // Reminder day/time pickers
+    initReminderControls()
+    applyReminderPlanGate()
   });
 
   function editCategoryField(el) {
@@ -3317,9 +3350,7 @@ function saveCategoryField(select) {
   const event_type   = document.getElementById('event-type-input')?.value || 'potluck'
   const logo_url     = document.getElementById('event-logo-url')?.value || null
 
-  const result = await db
-    .from('events')
-    .insert({
+  const result = await saveEventRow({
       name,
       event_date: date,
       event_time: time,
@@ -3332,10 +3363,9 @@ function saveCategoryField(select) {
       theme_color,
       event_type,
       logo_url,
-      is_active: true
-    })
-    .select()
-    .single()
+      is_active: true,
+      ...getReminderFields()
+    }, payload => db.from('events').insert(payload).select().single())
 
     
 
@@ -3697,6 +3727,156 @@ async function sendMassEmail() {
 }
 
 // =============================================
+// REMINDER SETTINGS (day/time per event, in the organiser's account timezone)
+// =============================================
+var REMINDER_FIELDS = ['reminder_enabled', 'reminder_days_before', 'reminder_time']
+var accountTimezone = null // set in Settings; reminders for all of an organiser's events use it
+var reminderEnabledValue = true // the event's own setting, kept even while the plan hides it
+
+// Email reminders are a paid (Starter) feature. Unknown plan = free, same as colour themes.
+function planHasReminders() {
+  return !!currentPlan && currentPlan !== 'free'
+}
+
+function toggleReminders() {
+  if (!planHasReminders()) {
+    showUpgradePrompt('Email reminders to guests are included in the Starter plan.')
+    return
+  }
+  reminderEnabledValue = !reminderEnabledValue
+  updateReminderSummary()
+}
+
+// Shows the reminder controls as locked for free accounts
+function applyReminderPlanGate() {
+  const locked = !planHasReminders()
+  const lock = document.getElementById('reminder-plan-lock')
+  if (lock) lock.style.display = locked ? 'inline-block' : 'none'
+  ;['reminder-days-input', 'reminder-time-input'].forEach(id => {
+    const el = document.getElementById(id)
+    if (el) el.disabled = locked
+  })
+  updateReminderSummary()
+}
+
+function detectTimezone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } catch { return 'UTC' }
+}
+
+function isValidTz(tz) {
+  if (!tz) return false
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true } catch { return false }
+}
+
+// Makes sure a timezone (e.g. the browser's own) is selectable in Settings even if it isn't in the preset list
+function ensureTzOption(select, tz) {
+  if (!select || !isValidTz(tz)) return
+  if ([...select.options].some(o => o.value === tz)) return
+  const opt = document.createElement('option')
+  opt.value = tz
+  opt.textContent = `${tz.replace(/_/g, ' ')} (detected)`
+  select.insertBefore(opt, select.firstChild)
+}
+
+function formatTime12(t) {
+  const [h, m] = t.split(':').map(Number)
+  return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`
+}
+
+function initReminderControls() {
+  const timeSel = document.getElementById('reminder-time-input')
+  if (!timeSel) return
+  if (!timeSel.options.length) {
+    for (let mins = 6 * 60; mins <= 21 * 60; mins += 30) {
+      const t = `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
+      timeSel.add(new Option(formatTime12(t), t, false, t === '09:00'))
+    }
+  }
+  resetReminderFields()
+}
+
+function setReminderTime(t) {
+  const sel = document.getElementById('reminder-time-input')
+  if (!sel) return
+  const value = (t || '09:00').slice(0, 5)
+  if (![...sel.options].some(o => o.value === value)) sel.add(new Option(formatTime12(value), value))
+  sel.value = value
+}
+
+function setReminderFields(event) {
+  if (!document.getElementById('reminder-days-input')) return
+  reminderEnabledValue = event?.reminder_enabled !== false
+  const daysSel = document.getElementById('reminder-days-input')
+  const days = Number.isInteger(event?.reminder_days_before) ? String(event.reminder_days_before) : '2'
+  if (![...daysSel.options].some(o => o.value === days)) daysSel.add(new Option(`${days} days before`, days))
+  daysSel.value = days
+  setReminderTime(event?.reminder_time)
+  updateReminderSummary()
+}
+
+function resetReminderFields() { setReminderFields(null) }
+
+function getReminderFields() {
+  if (!document.getElementById('reminder-days-input')) return {}
+  const fields = {
+    reminder_enabled: reminderEnabledValue,
+    reminder_days_before: parseInt(document.getElementById('reminder-days-input').value) || 0,
+    reminder_time: document.getElementById('reminder-time-input').value || '09:00'
+  }
+  // Free accounts can't change reminders; leave the saved setting as it is (the server
+  // won't send for free accounts anyway, and it starts working if they upgrade).
+  if (!planHasReminders()) delete fields.reminder_enabled
+  return fields
+}
+
+function updateReminderSummary() {
+  const el = document.getElementById('reminder-summary')
+  if (!el) return
+  const f = getReminderFields()
+  const allowed = planHasReminders()
+  const on = allowed && reminderEnabledValue
+  document.getElementById('reminder-enabled-toggle').classList.toggle('on', on)
+  document.getElementById('reminder-timing-row').style.opacity = on ? '1' : '0.5'
+  if (!allowed) { el.innerHTML = 'Email reminders are a Starter plan feature. <a onclick="showUpgradePrompt(\'Email reminders to guests are included in the Starter plan.\')" style="cursor:pointer;text-decoration:underline;color:var(--green);">Upgrade to turn them on</a>'; return }
+  if (!on) { el.textContent = 'Guests won\'t get an automatic reminder for this event.'; return }
+  const when = f.reminder_days_before === 0 ? 'on the day of the event'
+    : f.reminder_days_before === 1 ? 'the day before' : `${f.reminder_days_before} days before`
+  const tz = (accountTimezone || detectTimezone()).replace(/_/g, ' ')
+  el.innerHTML = `Guests get their reminder ${when} at ${formatTime12(f.reminder_time)}, ${tz} time. <a onclick="openSettings()" style="cursor:pointer;text-decoration:underline;color:var(--green);">Change timezone</a>`
+}
+
+// Saves event rows, and keeps working if the reminder columns haven't been added to the database yet
+async function saveEventRow(payload, run) {
+  let result = await run(payload)
+  const msg = result.error?.message || ''
+  if (result.error && REMINDER_FIELDS.some(f => msg.includes(`'${f}'`) || msg.includes(`"${f}"`) || msg.includes(`.${f}`))) {
+    console.warn('Reminder columns missing, saving without them:', msg)
+    const fallback = { ...payload }
+    REMINDER_FIELDS.forEach(f => delete fallback[f])
+    result = await run(fallback)
+  }
+  return result
+}
+
+// Loads the organiser's default timezone; saves the browser's one if they never set it
+async function loadDefaultTimezone() {
+  if (!currentUser) return
+  try {
+    const { data, error } = await db.from('profiles').select('timezone').eq('id', currentUser.id).single()
+    if (error) return
+    if (isValidTz(data?.timezone)) {
+      accountTimezone = data.timezone
+    } else {
+      accountTimezone = detectTimezone()
+      await db.from('profiles').update({ timezone: accountTimezone }).eq('id', currentUser.id)
+    }
+    updateReminderSummary()
+  } catch (e) {
+    console.warn('Could not load timezone', e)
+  }
+}
+
+// =============================================
 // SETTINGS
 // =============================================
 async function openSettings() {
@@ -3704,8 +3884,9 @@ async function openSettings() {
   document.getElementById('settings-email').value = currentUser.email || ''
   const { data } = await db.from('profiles').select('display_name, timezone').eq('id', currentUser.id).single()
   document.getElementById('settings-name').value = data?.display_name || ''
-  const tz = data?.timezone || 'Australia/Melbourne'
+  const tz = isValidTz(data?.timezone) ? data.timezone : detectTimezone()
   const sel = document.getElementById('settings-timezone')
+  ensureTzOption(sel, tz)
   for (const opt of sel.options) { if (opt.value === tz) { opt.selected = true; break } }
   document.getElementById('settings-status').style.display = 'none'
   document.getElementById('settings-modal').style.display = 'flex'
@@ -3725,6 +3906,7 @@ async function saveSettings() {
     status.style.color = '#C9474D'
   } else {
     status.textContent = '✓ Settings saved'
+    if (isValidTz(timezone)) { accountTimezone = timezone; updateReminderSummary() }
     status.style.color = '#2D6A4F'
     setTimeout(() => closeSettings(), 1200)
   }
